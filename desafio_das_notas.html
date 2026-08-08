@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Desafio das Notas</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#101114;color:#f5f5f5;min-height:100vh;display:flex;justify-content:center}
+  .app{width:min(560px,100%);padding:24px 18px 30px;text-align:center}
+  h1{margin:8px 0 4px;font-size:30px}
+  .sub{color:#aeb2bb;margin:0 0 20px}
+  .card{background:#191b20;border:1px solid #2b2e36;border-radius:22px;padding:22px;box-shadow:0 12px 35px #0005}
+  .note{font-size:64px;font-weight:800;min-height:86px;display:flex;align-items:center;justify-content:center}
+  .timer{font-size:22px;color:#bbb;margin:4px 0 14px}
+  button{border:0;border-radius:15px;padding:15px 22px;font-size:18px;font-weight:750;cursor:pointer}
+  #play{background:#f1f1f1;color:#111;width:100%;margin-bottom:14px}
+  #stop{background:#30333b;color:white;width:100%;display:none}
+  .score{display:flex;justify-content:space-between;background:#111216;border-radius:14px;padding:13px 15px;margin-top:16px;font-size:17px}
+  .status{min-height:28px;margin:16px 0 0;font-weight:700}
+  .good{color:#72e59a}.bad{color:#ff7777}.info{color:#bfc3cc}
+  .settings{text-align:left;margin-top:18px}
+  label{display:block;color:#c8cbd2;margin-bottom:7px}
+  input[type=range]{width:100%}
+  small{display:block;color:#8f949e;line-height:1.45;margin-top:14px}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>Desafio das Notas</h1>
+  <p class="sub">Dó · Ré · Mi · Fá · Sol · Lá · Si</p>
+
+  <div class="card">
+    <div id="note" class="note">Pronto?</div>
+    <div id="timer" class="timer">3,0 s</div>
+
+    <button id="play">PLAY</button>
+    <button id="stop">PARAR</button>
+
+    <div class="score">
+      <span>Pontos: <b id="score">0</b></span>
+      <span>Acertos: <b id="hits">0</b></span>
+      <span>Erros: <b id="misses">0</b></span>
+    </div>
+
+    <div id="status" class="status info">Toque em PLAY e permita o acesso ao microfone.</div>
+
+    <div class="settings">
+      <label>Tempo para responder: <b id="timeLabel">3,0 s</b></label>
+      <input id="time" type="range" min="1" max="5" step="0.1" value="3">
+    </div>
+
+    <small>
+      O celular usa o microfone para identificar a altura do som. 
+      Para funcionar melhor, toque uma nota por vez, com o celular perto do teclado e pouco ruído ao redor.
+    </small>
+  </div>
+</div>
+
+<script>
+const NOTES = [
+  {name:"Dó", freqs:[261.63, 523.25, 1046.50]},
+  {name:"Ré", freqs:[293.66, 587.33, 1174.66]},
+  {name:"Mi", freqs:[329.63, 659.25, 1318.51]},
+  {name:"Fá", freqs:[349.23, 698.46, 1396.91]},
+  {name:"Sol", freqs:[392.00, 783.99, 1567.98]},
+  {name:"Lá", freqs:[440.00, 880.00, 1760.00]},
+  {name:"Si", freqs:[493.88, 987.77, 1975.53]}
+];
+
+const playBtn=document.getElementById("play");
+const stopBtn=document.getElementById("stop");
+const noteEl=document.getElementById("note");
+const timerEl=document.getElementById("timer");
+const statusEl=document.getElementById("status");
+const scoreEl=document.getElementById("score");
+const hitsEl=document.getElementById("hits");
+const missesEl=document.getElementById("misses");
+const timeInput=document.getElementById("time");
+const timeLabel=document.getElementById("timeLabel");
+
+let audioCtx, analyser, stream, raf, roundTimer, deadline, target;
+let score=0,hits=0,misses=0,running=false,lastDetected=null,lastDetectedAt=0;
+
+timeInput.oninput=()=>timeLabel.textContent=(+timeInput.value).toFixed(1).replace(".",",")+" s";
+
+function setStatus(text,cls="info"){
+  statusEl.textContent=text;
+  statusEl.className="status "+cls;
+}
+
+function pickNote(){
+  target=NOTES[Math.floor(Math.random()*NOTES.length)];
+  noteEl.textContent=target.name;
+  deadline=performance.now()+Number(timeInput.value)*1000;
+  tickTimer();
+}
+
+function tickTimer(){
+  if(!running)return;
+  const left=Math.max(0,deadline-performance.now());
+  timerEl.textContent=(left/1000).toFixed(1).replace(".",",")+" s";
+  if(left<=0){miss();return;}
+  requestAnimationFrame(tickTimer);
+}
+
+function miss(){
+  if(!running)return;
+  misses++;
+  score=Math.max(0,score-1);
+  updateScore();
+  setStatus("Tempo esgotado. A nota era "+target.name+".","bad");
+  setTimeout(()=>{if(running)pickNote()},550);
+}
+
+function updateScore(){
+  scoreEl.textContent=score;
+  hitsEl.textContent=hits;
+  missesEl.textContent=misses;
+}
+
+function freqToMidi(f){return 69+12*Math.log2(f/440)}
+function nearestNoteName(freq){
+  if(!freq || freq<120 || freq>2200)return null;
+  let midi=Math.round(freqToMidi(freq));
+  let pitch=((midi%12)+12)%12;
+  const names=["Dó","Dó","Ré","Ré","Mi","Fá","Fá","Sol","Sol","Lá","Lá","Si"];
+  return names[pitch];
+}
+
+function detectPitch(buf,sampleRate){
+  let SIZE=buf.length, rms=0;
+  for(let i=0;i<SIZE;i++)rms+=buf[i]*buf[i];
+  rms=Math.sqrt(rms/SIZE);
+  if(rms<0.012)return null;
+
+  let bestOffset=-1,bestCorr=0;
+  const minLag=Math.floor(sampleRate/2100);
+  const maxLag=Math.min(Math.floor(sampleRate/110),SIZE-2);
+
+  for(let lag=minLag;lag<=maxLag;lag++){
+    let corr=0;
+    for(let i=0;i<SIZE-lag;i+=2)corr+=buf[i]*buf[i+lag];
+    corr/=SIZE-lag;
+    if(corr>bestCorr){bestCorr=corr;bestOffset=lag}
+  }
+  if(bestOffset<0 || bestCorr<0.35)return null;
+
+  const f=sampleRate/bestOffset;
+  return (f>=120&&f<=2200)?f:null;
+}
+
+function loop(){
+  if(!running)return;
+  const buf=new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(buf);
+  const f=detectPitch(buf,audioCtx.sampleRate);
+  const detected=nearestNoteName(f);
+
+  if(detected){
+    const now=performance.now();
+    if(detected!==lastDetected || now-lastDetectedAt>100){
+      lastDetected=detected;
+      lastDetectedAt=now;
+      if(detected===target){
+        const remaining=Math.max(0,deadline-now);
+        const maxMs=Number(timeInput.value)*1000;
+        const speedBonus=Math.round(8*(remaining/maxMs));
+        hits++;
+        score+=10+speedBonus;
+        updateScore();
+        setStatus("Acertou "+detected+"! +"+(10+speedBonus)+" pontos","good");
+        setTimeout(()=>{if(running)pickNote()},350);
+      }
+    }
+  }
+  raf=requestAnimationFrame(loop);
+}
+
+async function start(){
+  try{
+    if(!navigator.mediaDevices?.getUserMedia){
+      throw new Error("Seu navegador não disponibiliza acesso ao microfone nesta página.");
+    }
+    stream=await navigator.mediaDevices.getUserMedia({
+      audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}
+    });
+    audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    const source=audioCtx.createMediaStreamSource(stream);
+    analyser=audioCtx.createAnalyser();
+    analyser.fftSize=4096;
+    source.connect(analyser);
+
+    score=hits=misses=0;
+    updateScore();
+    running=true;
+    playBtn.style.display="none";
+    stopBtn.style.display="block";
+    setStatus("Toque a nota mostrada!","info");
+    pickNote();
+    loop();
+  }catch(e){
+    setStatus("Não consegui acessar o microfone. Abra esta página em HTTPS e permita o microfone.","bad");
+  }
+}
+
+function stop(){
+  running=false;
+  cancelAnimationFrame(raf);
+  clearTimeout(roundTimer);
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  if(audioCtx)audioCtx.close();
+  playBtn.style.display="block";
+  stopBtn.style.display="none";
+  noteEl.textContent="Pronto?";
+  timerEl.textContent=(+timeInput.value).toFixed(1).replace(".",",")+" s";
+  setStatus("Jogo parado.","info");
+}
+
+playBtn.onclick=start;
+stopBtn.onclick=stop;
+</script>
+</body>
+</html>
